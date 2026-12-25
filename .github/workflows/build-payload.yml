@@ -70,6 +70,7 @@ jobs:
             out/${{ matrix.platform }}/*.tfs
             out/${{ matrix.platform }}/*.sha256
             out/${{ matrix.platform }}/payload-*.yaml
+            out/${{ matrix.platform }}/*.cdx.json
           retention-days: 7
 
   release:
@@ -81,6 +82,9 @@ jobs:
     # never attest).
     permissions:
       contents: write
+      # main is branch-protected: the registry lands by bot PR + auto-merge
+      # (the metanorma#168 feedstock template).
+      pull-requests: write
       attestations: write
       id-token: write
     runs-on: ubuntu-24.04
@@ -107,6 +111,141 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TEBAKO_SIGNING_KEY: ${{ secrets.TEBAKO_CI_SIGNING_KEY }}
 
+      # The SBOM publish (replicating the metanorma#168 feedstock
+      # template; tebako#1124's standing rules): each leg generated its
+      # CycloneDX 1.6 SBOM from the recipe's hashed sources closure via
+      # the pinned CLI's sbom verb (tools/stage — complete mode: every
+      # component carries purl + sha256) into its dist artifact. The
+      # publish ships it beside the payload with the SAME treatment as
+      # every other signed name: a detached .asc from the CI signing
+      # subkey (the same TEBAKO_CI_SIGNING_KEY material `tebako publish
+      # --sign` consumes; gpg is the detached-sign instrument for files
+      # the CLI does not itself sign). Skip-if-current like the CLI's own
+      # uploads — never a blanket --clobber. A tools pin predating the
+      # verb stages no SBOMs and the step skips LOUDLY (the pin roll is
+      # the activation, never a workflow edit).
+      - name: Read the recipe pins (Tebakofile is the SSOT)
+        run: ruby tools/pins.rb linux-gnu-x86_64 --env >> "$GITHUB_ENV"
+
+      - name: Attach + sign the payload SBOMs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TEBAKO_SIGNING_KEY: ${{ secrets.TEBAKO_CI_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          sboms=(out/*/*.cdx.json)
+          if [ ${#sboms[@]} -eq 0 ]; then
+            echo "::notice::no .cdx.json in the staged dist artifacts — the legs' pinned tools predated the sbom verb (tebako#1120); the SBOM publish activates with the tools pin roll"
+            exit 0
+          fi
+          # Signing is DECLARED by the recipe (Tebakofile's signing:
+          # block, flowed by pins.rb): a signing feedstock never ships an
+          # unsigned SBOM silently — fail closed before any upload, the
+          # publish step's own rule.
+          [ -n "${SIGNING_KEYID:-}" ] || { echo "::error::sbom attach: the recipe declares no signing keyid — sign or drop the SBOMs, never publish them unsigned"; exit 1; }
+          : "${TEBAKO_SIGNING_KEY:?sbom attach: SIGNING_KEYID declared but TEBAKO_SIGNING_KEY is empty — a signing feedstock never publishes unsigned}"
+          command -v gpg >/dev/null 2>&1 || { echo "::error::sbom attach: gpg not on PATH — the .asc lane needs it"; exit 1; }
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -p "$GNUPGHOME" && chmod 700 "$GNUPGHOME"
+          printf '%s\n' "$TEBAKO_SIGNING_KEY" | gpg --batch --import
+          for f in "${sboms[@]}"; do
+            gpg --batch --yes --pinentry-mode loopback \
+              --local-user "$SIGNING_KEYID" \
+              --detach-sign --armor --output "$f.asc" "$f"
+            for side in "$f" "$f.asc"; do
+              name="$(basename "$side")"
+              want="$(shasum -a 256 "$side" | cut -d' ' -f1)"
+              have="$(gh api "repos/tebako-packages/tebako-crypto/releases/tags/${{ github.ref_name }}" \
+                --jq ".assets[] | select(.name == \"$name\") | .digest" | sed 's/^sha256://')"
+              if [ "$have" = "$want" ]; then
+                echo "$name is already current on the release — skipping"
+              else
+                gh release upload "${{ github.ref_name }}" "$side" --clobber
+              fi
+            done
+          done
+
+      # The registry rows' SBOM sidecar: the additive
+      # `sbom: {artifact, sha256}` pin per platform entry, re-rendered
+      # from the release's own served digests AFTER the publish step's
+      # CLI upsert — the upsert round-trips its serde model and drops
+      # unknown keys, so the pins re-derive at every publish (the L3
+      # mirror-by-value rule). Pre-SBOM readers ignore the key (the
+      # registry evolution law).
+      - name: Pin the SBOM sidecars in the registry rows
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ruby tools/render_sbom_sidecars.rb "${{ github.repository }}"
+
+      # The acceptance proof, continuous (tebako#1124's universal
+      # acceptance): osv-scanner PARSES every published SBOM.
+      # Report-only by the lane's own contract. A parse failure warns
+      # loudly, never fails the publish. The tool is pinned by
+      # Tebakofile's sbom: block (the pins step above) and sha256-
+      # verified at fetch, cross-checked against the release's own
+      # osv-scanner_SHA256SUMS — the tebako tools fetch's discipline.
+      - name: SBOM smoke — osv-scanner parses (report-only)
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          sboms=(out/*/*.cdx.json)
+          if [ ${#sboms[@]} -eq 0 ]; then
+            echo "::notice::no SBOMs staged — the smoke no-ops (the tools pin predates the sbom verb)"
+            exit 0
+          fi
+          [ -n "${OSV_SCANNER_ASSET:-}" ] || { echo "::error::sbom smoke: pins.rb emitted no OSV_SCANNER_* keys — Tebakofile's sbom: block drifted"; exit 1; }
+          mkdir -p .tools
+          base="https://github.com/$OSV_SCANNER_REPO/releases/download/v$OSV_SCANNER_VERSION"
+          tools/fetch_verified.sh "$base/$OSV_SCANNER_ASSET" .tools/osv-scanner "$OSV_SCANNER_SHA256"
+          chmod +x .tools/osv-scanner
+          curl -fsSLO "$base/osv-scanner_SHA256SUMS"
+          got="$(awk -v a="$OSV_SCANNER_ASSET" '$2 == a {print $1}' osv-scanner_SHA256SUMS)"
+          [ "$got" = "$OSV_SCANNER_SHA256" ] || { echo "::error::osv-scanner pin mismatch: Tebakofile=$OSV_SCANNER_SHA256 release=${got:-ABSENT}"; exit 1; }
+          .tools/osv-scanner --version
+          for f in "${sboms[@]}"; do
+            echo "== osv-scanner: $(basename "$f")"
+            rc=0
+            # -L (scan lockfile): v2's spelling — SBOMs ride the lockfile
+            # path; the deprecated --sbom warns. rc 0 = parsed, clean;
+            # rc 1 = parsed, findings reported; anything else = the parse
+            # itself failed (warned loudly below, never fatal).
+            .tools/osv-scanner scan source -L "$f" --format=table 2>&1 | tee "$RUNNER_TEMP/osv-smoke.log" || rc=$?
+            case "$rc" in
+              0|1) echo "parse OK (rc=$rc: 0 = no findings, 1 = findings reported — report-only)" ;;
+              *) echo "::warning::osv-scanner could not parse $(basename "$f") (rc=$rc) — report-only, the publish continues" ;;
+            esac
+          done
+
+      # main is branch-protected (and the GitHub-Actions bypass is not
+      # available on this plan): the registry lands by bot PR + auto-merge,
+      # never by direct push. Idempotent across re-runs of the same tag.
+      - name: Publish the registry entry via pull request
+        env:
+          # The CI PAT authors the PR: a GITHUB_TOKEN-authored PR's checks
+          # sit on the approval queue until they expire red.
+          GH_TOKEN: ${{ secrets.TEBAKO_CI_PAT_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git config user.name "tebako-ci"
+          git config user.email "tebako@ribose.com"
+          git fetch origin main
+          if git diff --quiet origin/main -- tpkg-registry.yaml; then
+            echo "registry unchanged (or the entry already landed on main)"
+            exit 0
+          fi
+          branch="publish/${{ github.ref_name }}-registry"
+          git checkout -b "$branch"
+          git add tpkg-registry.yaml
+          git commit -m "publish ${{ github.ref_name }}: registry entry"
+          git push origin "$branch"
+          if ! gh pr view "$branch" >/dev/null 2>&1; then
+            gh pr create --base main --head "$branch" \
+              --title "publish ${{ github.ref_name }}: registry entry" \
+              --body "Automated registry entry for ${{ github.ref_name }} (the build-payload publish job; main is protected, so the registry lands by PR)."
+          fi
+          gh pr merge --auto --squash "$branch" || gh pr merge --squash "$branch"
+
       # SLSA L3 provenance over the exact bytes this tag ships —
       # enumerated to match tools/publish's upload set: the per-triplet
       # .tfs images + payload-*.yaml manifests, the .asc set (next to each
@@ -126,6 +265,7 @@ jobs:
             out/*.asc
             out/SHA256SUMS
             out/tpkg-registry.yaml
+            out/*/*.cdx.json
 
   ping-registry:
     # The official registry's 6-hourly aggregate is the self-healing

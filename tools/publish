@@ -48,7 +48,7 @@ done
 cat out/SHA256SUMS
 
 # --- resolved registry for this release -------------------------------
-ruby -ryaml - "$RECIPE" "$TAG" "$REPO" <<'RUBY' > out/tpkg-registry.yaml
+ruby -ryaml - "$RECIPE" "$TAG" "$REPO" <<'RUBY' > tpkg-registry.yaml
 recipe, tag, repo = ARGV
 r = YAML.load_file(recipe)
 name = r.fetch('name')
@@ -100,8 +100,11 @@ puts YAML.dump(
   }]
 )
 RUBY
-echo "--- out/tpkg-registry.yaml ---"
-cat out/tpkg-registry.yaml
+echo "--- tpkg-registry.yaml ---"
+cat tpkg-registry.yaml
+# the attestation subject list names out/tpkg-registry.yaml (the shipped
+# bytes); keep a copy there after the root registry is written
+cp tpkg-registry.yaml out/tpkg-registry.yaml
 
 # --- signing (spec 09 §9 — opt-in via the recipe's signing: block) -----
 ASCS=()

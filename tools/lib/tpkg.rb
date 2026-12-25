@@ -105,27 +105,19 @@ module Tpkg
     dir
   end
 
-  # Locate or obtain the image tool: the tfs CLI from the pinned
-  # tamatebako/tebako release (recipe image.tfs_cli) — the imager
-  # (`tfs mkimage`; limnifs, the default tebako image format) and the
-  # smoke's extract reader on every platform. The recipe sha256 pin is
-  # the trust anchor AND is cross-checked against the release's own
-  # SHA256SUMS (both anchored). $TFS_CLI overrides (a pre-resolved binary
-  # wins; the pin dance is skipped).
-  def ensure_tfs_cli(recipe, platform: nil)
-    if ENV["TFS_CLI"] && File.executable?(ENV["TFS_CLI"])
-      log("using $TFS_CLI=#{ENV['TFS_CLI']}")
-      return { "tfs" => ENV["TFS_CLI"] }
-    end
-
-    spec = recipe.fetch("image").fetch("tfs_cli")
+  # Locate or obtain one tool binary (tfs or tebako) from the pinned
+  # tamatebako/tebako release (recipe tools.sha256.<tool>.<asset-platform>).
+  # The recipe sha256 pin is the trust anchor AND is cross-checked against
+  # the release's own SHA256SUMS (both anchored).
+  def ensure_tool(recipe, tool, platform:)
+    spec = recipe.fetch("tools")
     infix = { "aarch64-macos" => "macos-arm64", "x86_64-macos" => "macos-x86_64",
               "x86_64-linux-gnu" => "linux-gnu-x86_64", "aarch64-linux-gnu" => "linux-gnu-arm64",
               "x86_64-windows-ucrt" => "windows-ucrt64" }[platform]
-    die("no tfs CLI asset infix for platform #{platform.inspect}") unless infix
+    die("no #{tool} asset infix for platform #{platform.inspect}") unless infix
     exe = platform.end_with?("-windows-ucrt") ? ".exe" : ""
-    asset = "tfs-#{spec['release'].sub(/\Av/, '')}-#{infix}#{exe}"
-    want = spec.fetch("sha256").fetch(infix)
+    asset = "#{tool}-#{spec['release'].sub(/\Av/, '')}-#{infix}#{exe}"
+    want = spec.fetch("sha256").fetch(tool).fetch(infix)
     dir = File.join(cache_dir, "tools", "tebako-#{spec['release']}")
     FileUtils.mkdir_p(dir)
     base = "https://github.com/#{spec.fetch('repo')}/releases/download/#{spec['release']}"
@@ -137,16 +129,39 @@ module Tpkg
     die("pin mismatch for #{asset}: recipe=#{want} release=#{got || 'ABSENT'}") unless got == want
     bin = fetch("#{base}/#{asset}", File.join(dir, asset), want)
     FileUtils.chmod(0o755, bin)
-    { "tfs" => bin }
+    bin
+  end
+
+  # Locate or obtain the image tool: the tfs CLI from the pinned
+  # tamatebako/tebako release (recipe tools.sha256.tfs) — the imager
+  # (`tfs mkimage`; limnifs, the default tebako image format) and the
+  # smoke's extract reader on every platform. $TFS_CLI overrides (a
+  # pre-resolved binary wins; the pin dance is skipped).
+  def ensure_tfs_cli(recipe, platform: nil)
+    if ENV["TFS_CLI"] && File.executable?(ENV["TFS_CLI"])
+      log("using $TFS_CLI=#{ENV['TFS_CLI']}")
+      return { "tfs" => ENV["TFS_CLI"] }
+    end
+
+    { "tfs" => ensure_tool(recipe, "tfs", platform: platform) }
+  end
+
+  # Locate or obtain the tebako CLI from the SAME pinned release — the
+  # sbom verb's probe/generation binary (the SBOM lane). $TEBAKO_CLI
+  # overrides (a pre-resolved binary wins).
+  def ensure_tebako_cli(recipe, platform: nil)
+    return ENV["TEBAKO_CLI"] if ENV["TEBAKO_CLI"] && File.executable?(ENV["TEBAKO_CLI"])
+
+    ensure_tool(recipe, "tebako", platform: platform)
   end
 
   # The product's versioned payload-manifest JSON Schema, consumed from
-  # the SAME pinned tamatebako/tebako release as the tfs CLI (the
-  # recipe's image.tfs_cli pin is the product-version SSOT) — fetched
-  # digest-pinned like every other input, never a vendored copy.
+  # the SAME pinned tamatebako/tebako release as the tools (the recipe's
+  # tools pin is the product-version SSOT) — fetched digest-pinned like
+  # every other input, never a vendored copy.
   def manifest_schema(recipe)
     spec = recipe.fetch("image").fetch("manifest_schema")
-    cli = recipe.fetch("image").fetch("tfs_cli")
+    cli = recipe.fetch("tools")
     path = spec.fetch("path")
     url = "https://raw.githubusercontent.com/#{cli.fetch('repo')}/#{cli.fetch('release')}/#{path}"
     fetch(url, File.join(cache_dir, "schema", File.basename(path)), spec.fetch("sha256"))
