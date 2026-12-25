@@ -111,3 +111,43 @@ check_filled.call(sidecar, manifest)
 File.write(manifest, sidecar)
 Tpkg.validate_manifest!(sidecar, schema, label: manifest)
 Tpkg.log("manifest #{manifest} (schema-validated)")
+
+# ------------------------------------------------------------------- sbom
+# The SBOM lane (replicating the metanorma#168 feedstock template;
+# tebako#1124's standing rules): the leg's CycloneDX 1.6 SBOM, generated
+# by the pinned CLI's `sbom` verb (tebako#1120) in COMPLETE mode — the
+# recipe's sha256-pinned `sources:` are the input of record, so every
+# component carries purl + sha256. Rides the same dist artifact as the
+# image; the publish job attaches + signs it.
+#
+# The closure is the recipe's hashed source provenance rendered to the
+# verb's closure grammar: one `<name>-<version> <sha256>` row per source
+# (the very digests tools/build verified at fetch time). --ecosystem
+# generic: a native source maps to pkg:generic/<name>@<version>
+# (CycloneDX application).
+sbom = File.join(out_dir, "#{name}-#{version}-#{platform}.cdx.json")
+closure = File.join(out_dir, "sbom-closure-#{platform}.txt")
+FileUtils.rm_f(sbom)
+rows = recipe.fetch("sources").map { |sname, s| "#{sname}-#{s.fetch('version')} #{s.fetch('sha256')}" }
+File.write(closure, rows.join("\n") + "\n")
+# Probe, never assume (the registry-validate pattern): the verb exists
+# from the tebako release carrying tebako#1120 — an older pin prints
+# "unknown command 'sbom'", and the step skips LOUDLY until the pin roll
+# brings a release carrying it.
+tebako_cli = Tpkg.ensure_tebako_cli(recipe, platform: platform)
+probe, = Tpkg.capture(tebako_cli, "sbom")
+if probe.include?("usage: tebako sbom")
+  # Deterministic: the serial derives from the document's identity
+  # content and the timestamp reads SOURCE_DATE_EPOCH pinned at the
+  # feedstock commit — the product release's own sbom_epoch convention
+  # (spec 13 §5a). Two runs on unchanged inputs are byte-identical.
+  epoch, = Tpkg.capture("git", "log", "-1", "--format=%ct", chdir: Tpkg::ROOT)
+  out, ok = Tpkg.capture(tebako_cli, "sbom", img,
+                         "--closure", closure, "--ecosystem", "generic",
+                         "--triplet", platform, "--out", sbom,
+                         env: { "SOURCE_DATE_EPOCH" => epoch.strip })
+  Tpkg.die("sbom generation failed:\n#{out}") unless ok && File.exist?(sbom)
+  Tpkg.log("sbom #{sbom}")
+else
+  Tpkg.log("the pinned tools predate the sbom verb (tebako#1120) — the leg's SBOM publish activates with the tools pin carrying it; skipping loudly")
+end

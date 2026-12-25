@@ -31,7 +31,7 @@ sources:
   sexpp:
     url: "https://github.com/rnpgp/sexpp/archive/c641a2f36520bab783657a58650d9fda548b9dec.tar.gz"
     sha256: "0a4efa2f1a2f89be9fbd268f3e48fc0ebfb5d32bb989ad5d1942b52de2f49ce5"
-    version: "c641a2f3 (rnp v0.18.1 submodule pin)"
+    version: "0.9.0"          # rnp v0.18.1 submodule pin c641a2f3 (sexpp/version.txt)
   botan:
     url: "https://botan.randombit.net/releases/Botan-3.12.0.tar.xz"
     sha256: "5370f98dc15f8c222ee1ce52cd61c8756a53be0dc57cc4c1b0714d5a09ad74fb"
@@ -89,7 +89,7 @@ build:
     - xz-utils
     - ruby                    # feedstock tools
 
-  brew_packages:              # macOS legs (macos-14 runners): toolchain only.
+  brew_packages:              # macOS legs (macos-15 runners): toolchain only.
     - cmake                   # NO crypto libraries from brew, ever — every
     - ninja                   # crypto dependency is source-built above.
     - ruby                    # feedstock tools need >= 2.7; system ruby is 2.6
@@ -100,27 +100,53 @@ image:
   # the store extension stays .tfs regardless of format).
   extension:
     default: tfs
-  # Image tooling: the tfs CLI from the tamatebako/tebako release — the
-  # imager (`tfs mkimage`, limnifs) and the smoke's extract reader on
-  # BOTH platform families. The asset digests are pinned here (the
-  # repo's toolchain pin SSOT — the same trust-anchor role as
-  # upstream.sha256) and cross-checked against the release's own
-  # SHA256SUMS at fetch time (tools/lib/tpkg.rb's ensure_tfs_cli). No
-  # factory binaries, no source-built image tools anywhere.
-  tfs_cli:
-    repo: "tamatebako/tebako"
-    release: "v2.8.21"
-    sha256:
-      linux-gnu-x86_64: "8b752cb7bc8337960bf77f36cc375e6bc6f75b1d78e6d50c0000a33b26be51b9"
-      macos-arm64: "38f4493c1a65d37ace603db171c23d9a4580bd6053e3a3007800fbcf7a494d83"
   # The payload-manifest JSON Schema tools/stage validates the rendered
   # manifest against (spec 03): consumed from the SAME pinned product
-  # release as the tfs CLI above (that pin is the product-version SSOT —
+  # release as the tools below (that pin is the product-version SSOT —
   # the schema is fetched, never vendored), digest-pinned like every
   # other input.
   manifest_schema:
     path: "schema/tpkg-manifest-v1.schema.json"
-    sha256: "912107795bd97087a3b42a059b873223dabe44bf58d70266be38b2b21d4d1b08"
+    sha256: "61b861254fc87d1cf6645d1ea1952e203e2a610ca6c8395c5e87c5c87d5abb0e"
+
+# Toolchain pins (the metanorma#168 feedstock template shape): the tfs CLI
+# images every leg and reads the payload back (`tfs mkimage`, limnifs) and
+# the tebako CLI (the same pinned release) generates the leg's CycloneDX
+# 1.6 SBOM from the hashed source closure (complete mode, --ecosystem
+# generic) and is the publisher's signing/CLI surface. The per-tool asset
+# digests are pinned HERE (the repo's toolchain pin SSOT — the same
+# trust-anchor role as upstream.sha256) and cross-checked against the
+# release's own SHA256SUMS at fetch time (tools/lib/tpkg.rb). No factory
+# binaries, no source-built image tools anywhere.
+tools:
+  repo: "tamatebako/tebako"
+  release: "v2.8.110"
+  sha256:
+    tebako:
+      linux-gnu-x86_64: "4b0bfeee40298c31882ff91bd79592e69fda7c8f223f2d5a10648c91973ccb20"
+      macos-arm64: "b41a086e844571cb08591d2cf91512ab28e7185ebcea12237aa416ed79415348"
+    tfs:
+      linux-gnu-x86_64: "f6d39c173352bbbfef7bdda0df14ae3f987d5cd3b1ad15f1a0c3bdb06167ff37"
+      macos-arm64: "90d004ae5d27e15d7370d99a7d087fbc3c4fd783657b7746229752db5adb05c7"
+
+# The SBOM lane (replicating the metanorma#168 feedstock template;
+# tebako#1124's standing rules). Every leg emits
+# tebako-crypto-<version>-<asset-platform>.cdx.json (CycloneDX 1.6,
+# complete mode: every component carries purl + sha256) from the recipe's
+# hashed `sources:` closure via the pinned CLI's sbom verb (tebako#1120);
+# the publish job attaches + signs it and runs the osv-scanner parse
+# smoke (report-only). The smoke's tool pin lives HERE with the same
+# discipline as the tools block (digest pinned, and cross-checked against
+# the release's own osv-scanner_SHA256SUMS at fetch time).
+sbom:
+  osv_scanner:
+    repo: "google/osv-scanner"
+    version: "2.7.1"
+    sha256:
+      macos-arm64: "b22c02877a811c8f78956e8643efa554932b7378f590d13f8e97d4e9448a29f3"
+      macos-x86_64: "b8420d5485ba792626315f1bf9a5a2046e971d38eea75bf9090c38852dbc3b1b"
+      linux-gnu-x86_64: "fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8"
+      linux-gnu-arm64: "983d22fbad9724514e3fcc6acc83b5fa64c5ffa6b0d9f510028f22c1b223ff81"
 
 # Signing (spec 09 §9): on tag pushes the publish step signs every payload
 # image, SHA256SUMS, and the resolved registry with the CI signing subkey of
