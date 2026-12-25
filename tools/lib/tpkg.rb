@@ -17,8 +17,8 @@ module Tpkg
   PLATFORM_MAP = {
     "x86_64-linux-gnu"  => { "runner" => "ubuntu-24.04",     "vcpkg_triplet" => "x64-linux-dynamic" },
     "aarch64-linux-gnu" => { "runner" => "ubuntu-24.04-arm", "vcpkg_triplet" => "arm64-linux-dynamic" },
-    "aarch64-macos"     => { "runner" => "macos-14",         "vcpkg_triplet" => "arm64-osx-static" },
-    "x86_64-macos"      => { "runner" => "macos-13",         "vcpkg_triplet" => "x64-osx-static" }
+    "aarch64-macos"     => { "runner" => "macos-15",         "vcpkg_triplet" => "arm64-osx-static" },
+    "x86_64-macos"      => { "runner" => "macos-15-intel",   "vcpkg_triplet" => "x64-osx-static" }
   }.freeze
 
   # The glibc family + the program loader stay OUTSIDE the closure: they must

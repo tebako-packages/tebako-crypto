@@ -89,7 +89,7 @@ build:
     - xz-utils
     - ruby                    # feedstock tools
 
-  brew_packages:              # macOS legs (macos-14 runners): toolchain only.
+  brew_packages:              # macOS legs (macos-15 runners): toolchain only.
     - cmake                   # NO crypto libraries from brew, ever — every
     - ninja                   # crypto dependency is source-built above.
     - ruby                    # feedstock tools need >= 2.7; system ruby is 2.6
